@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#141413"
+    android:padding="4dp">
+
+    <!-- 视图切换 -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="none"
+        android:layout_marginBottom="2dp">
+        <LinearLayout
+            android:id="@+id/viewBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
+    <!-- 状态与文件操作 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp">
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textSize="11sp"
+            android:textColor="#C9C4B8"
+            android:text="SC-55 POCKET · 正在启动…" />
+
+        <Button android:id="@+id/btnRom" style="@style/Chip" android:text="ROM" />
+        <Button android:id="@+id/btnMidi" style="@style/Chip" android:text="MIDI" />
+        <Button android:id="@+id/btnHelp" style="@style/Chip" android:text="?" />
+    </LinearLayout>
+
+    <!-- 1:1 原机面板显示区 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#000000">
+
+        <com.sc55.pocket.Sc55SurfaceView
+            android:id="@+id/screen"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center" />
+    </FrameLayout>
+
+    <!-- 虚拟掌机按键 -->
+    <LinearLayout
+        android:id="@+id/deck"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingTop="4dp"
+        android:baselineAligned="false">
+
+        <GridLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:columnCount="3"
+            android:rowCount="3"
+            android:layout_marginEnd="8dp">
+
+            <Space android:layout_column="0" android:layout_row="0" android:layout_width="44dp" android:layout_height="42dp" />
+            <Button android:id="@+id/keyUp" style="@style/PadKey" android:text="▲" android:layout_column="1" android:layout_row="0" />
+            <Space android:layout_column="2" android:layout_row="0" android:layout_width="44dp" android:layout_height="42dp" />
+
+            <Button android:id="@+id/keyLeft" style="@style/PadKey" android:text="◀" android:layout_column="0" android:layout_row="1" />
+            <Button android:id="@+id/keyOk" style="@style/PadKeyAccent" android:text="OK" android:layout_column="1" android:layout_row="1" />
+            <Button android:id="@+id/keyRight" style="@style/PadKey" android:text="▶" android:layout_column="2" android:layout_row="1" />
+
+            <Space android:layout_column="0" android:layout_row="2" android:layout_width="44dp" android:layout_height="42dp" />
+            <Button android:id="@+id/keyDown" style="@style/PadKey" android:text="▼" android:layout_column="1" android:layout_row="2" />
+            <Space android:layout_column="2" android:layout_row="2" android:layout_width="44dp" android:layout_height="42dp" />
+        </GridLayout>
+
+        <GridLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:columnCount="4"
+            android:rowCount="3"
+            android:useDefaultMargins="false">
+
+            <Button android:id="@+id/keyPlay" style="@style/FnKey" android:text="播放" />
+            <Button android:id="@+id/keyPrev" style="@style/FnKey" android:text="上一曲" />
+            <Button android:id="@+id/keyNext" style="@style/FnKey" android:text="下一曲" />
+            <Button android:id="@+id/keyBack" style="@style/FnKey" android:text="返回" />
+
+            <Button android:id="@+id/keyGs" style="@style/FnKey" android:text="GS RST" />
+            <Button android:id="@+id/keyGm" style="@style/FnKey" android:text="GM RST" />
+            <Button android:id="@+id/keyFav" style="@style/FnKey" android:text="收藏" />
+            <Button android:id="@+id/keyShuf" style="@style/FnKey" android:text="顺序" />
+
+            <Button android:id="@+id/keyVolDown" style="@style/FnKey" android:text="－" />
+            <Button android:id="@+id/keyVolUp" style="@style/FnKey" android:text="＋" />
+            <Button android:id="@+id/keyLang" style="@style/FnKey" android:text="中/EN" />
+            <Button android:id="@+id/keyColor" style="@style/FnKey" android:text="配色" />
+        </GridLayout>
+    </LinearLayout>
+</LinearLayout>

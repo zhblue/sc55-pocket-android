@@ -1,0 +1,25 @@
+# Gradle / build output
+.gradle/
+build/
+app/build/
+app/.cxx/
+.cxx/
+local.properties
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Release artifacts & signing material (published via GitHub Releases, never committed)
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
