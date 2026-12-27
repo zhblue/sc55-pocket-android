@@ -1,0 +1,71 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.sc55.pocket'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.sc55.pocket'
+        minSdk 26
+        targetSdk 34
+        versionCode 6
+        versionName '1.0.5'
+
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++20 -O3 -fno-rtti -fno-strict-aliasing -w'
+                cFlags '-O3 -fno-strict-aliasing -w'
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
+        ndk {
+            // 上游引擎使用 AArch64 NEON 指令（vaddvq_s32），仅支持 64 位 ARM
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        viewBinding false
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+    }
+}
+
+configurations.all {
+    resolutionStrategy {
+        force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.activity:activity:1.9.0'
+}
