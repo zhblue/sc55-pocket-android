@@ -11,9 +11,6 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 
-import androidx.annotation.Nullable;
-import androidx.core.app.NotificationCompat;
-
 /** 前台服务：灭屏/切后台后继续播放 SC-55 音源，并提供通知栏走带按钮。 */
 public class Sc55Service extends Service {
     public static final String ACTION_START = "com.sc55.pocket.START";
@@ -66,6 +63,12 @@ public class Sc55Service extends Service {
         return START_STICKY;
     }
 
+    private static int piFlags() {
+        int f = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) f |= PendingIntent.FLAG_IMMUTABLE;
+        return f;
+    }
+
     private Notification buildNotification() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel(
@@ -75,16 +78,16 @@ public class Sc55Service extends Service {
         }
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent piOpen = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent piOpen = PendingIntent.getActivity(this, 0, open, piFlags());
 
-        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) b = new Notification.Builder(this, CHANNEL_ID);
+        else b = new Notification.Builder(this);
+        b.setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle("SC-55 Pocket")
                 .setContentText("Roland SC-55 GS 音源运行中")
                 .setContentIntent(piOpen)
-                .setOngoing(true)
-                .setSilent(true);
-
+                .setOngoing(true);
         b.addAction(android.R.drawable.ic_media_previous, "上一曲", actionIntent(ACTION_PREV, 1));
         b.addAction(android.R.drawable.ic_media_play, "播放/暂停", actionIntent(ACTION_PLAYPAUSE, 2));
         b.addAction(android.R.drawable.ic_media_next, "下一曲", actionIntent(ACTION_NEXT, 3));
@@ -94,8 +97,7 @@ public class Sc55Service extends Service {
     private PendingIntent actionIntent(String action, int req) {
         Intent i = new Intent(this, Sc55Service.class);
         i.setAction(action);
-        int flag = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
-        return PendingIntent.getService(this, req, i, flag);
+        return PendingIntent.getService(this, req, i, piFlags());
     }
 
     @Override
@@ -104,7 +106,6 @@ public class Sc55Service extends Service {
         super.onDestroy();
     }
 
-    @Nullable
     @Override
     public IBinder onBind(Intent intent) {
         return null;

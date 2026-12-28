@@ -267,6 +267,18 @@ inline I wrap20(I x) noexcept { return vshrq_n_s32(vshlq_n_s32(x, 12), 12); }
 // doubling high multiply: ((x << 11) * (gain << 6) * 2 + 2^31) >> 32.
 inline I scale14(I x, I gain) noexcept { return vqrdmulhq_s32(vshlq_n_s32(x, 11), vshlq_n_s32(gain, 6)); }
 inline I mulRound6(I x, I gain) noexcept { return vrshrq_n_s32(vmulq_s32(x, gain), 6); }
+#if defined(__aarch64__) || defined(_M_ARM64)
+inline int32_t horizontalAdd(int32x4_t v) noexcept { return vaddvq_s32(v); }
+#else
+/* ARMv7 NEON lacks some AArch64-only forms; provide equivalent wrappers. */
+inline int32_t horizontalAdd(int32x4_t v) noexcept
+{
+    const int32x2_t s = vadd_s32(vget_low_s32(v), vget_high_s32(v));
+    return vget_lane_s32(vpadd_s32(s, s), 0);
+}
+inline uint32x4_t vceqzq_s32(int32x4_t v) noexcept { return vceqq_s32(v, vdupq_n_s32(0)); }
+inline uint32x4_t vcltzq_s32(int32x4_t v) noexcept { return vcltq_s32(v, vdupq_n_s32(0)); }
+#endif
 inline I select(U mask, I a, I b) noexcept { return vbslq_s32(mask, a, b); }
 inline U select(U mask, U a, U b) noexcept { return vbslq_u32(mask, a, b); }
 
@@ -416,8 +428,8 @@ struct VoiceQuad
         const I evenMask = vdupq_n_s32(0x7ffe);
         const I amplitude = wrap20(scale14(filtered, vandq_s32(ramps[0].readback(), evenMask)));
         const I out = wrap20(scale14(amplitude, vandq_s32(ramps[1].readback(), evenMask)));
-        return {vaddvq_s32(mulRound6(out, panLeft)), vaddvq_s32(mulRound6(out, panRight)),
-            vaddvq_s32(mulRound6(out, reverbSend)), vaddvq_s32(mulRound6(out, chorusSend))};
+        return {horizontalAdd(mulRound6(out, panLeft)), horizontalAdd(mulRound6(out, panRight)),
+            horizontalAdd(mulRound6(out, reverbSend)), horizontalAdd(mulRound6(out, chorusSend))};
     }
 };
 }

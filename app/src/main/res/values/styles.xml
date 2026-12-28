@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Sc55" parent="android:style/Theme.Material.NoActionBar">
+    <!-- Android 4.4 (API 19) 基类主题：Holo NoActionBar；API 21+ 在 values-v21 覆盖为 Material -->
+    <style name="Theme.Sc55" parent="android:Theme.Holo.NoActionBar">
         <item name="android:windowBackground">#141413</item>
         <item name="android:colorBackground">#141413</item>
         <item name="android:textColorPrimary">#E6E2D8</item>
-        <item name="android:navigationBarColor">#141413</item>
-        <item name="android:statusBarColor">#141413</item>
     </style>
 
     <style name="Chip">
@@ -18,8 +17,6 @@
         <item name="android:paddingLeft">8dp</item>
         <item name="android:paddingRight">8dp</item>
         <item name="android:minHeight">0dp</item>
-        <item name="android:insetTop">0dp</item>
-        <item name="android:insetBottom">0dp</item>
         <item name="android:layout_marginEnd">3dp</item>
     </style>
 
@@ -31,8 +28,11 @@
         <item name="android:background">#33312D</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:minHeight">0dp</item>
-        <item name="android:insetTop">0dp</item>
-        <item name="android:insetBottom">0dp</item>
+        <item name="android:paddingLeft">0dp</item>
+        <item name="android:paddingRight">0dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:gravity">center</item>
         <item name="android:layout_margin">1dp</item>
     </style>
 
@@ -41,17 +41,22 @@
         <item name="android:background">#E09630</item>
     </style>
 
+    <!-- 用 LinearLayout weight 分配宽度，避免 GridLayout.layout_columnWeight（API 21+） -->
     <style name="FnKey">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">42dp</item>
-        <item name="android:layout_columnWeight">1</item>
-        <item name="android:textSize">11sp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textSize">10sp</item>
         <item name="android:textColor">#E6E1D5</item>
         <item name="android:background">#2B2925</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:minHeight">0dp</item>
-        <item name="android:insetTop">0dp</item>
-        <item name="android:insetBottom">0dp</item>
+        <item name="android:paddingLeft">0dp</item>
+        <item name="android:paddingRight">0dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:includeFontPadding">false</item>
         <item name="android:layout_margin">1dp</item>
     </style>
 </resources>

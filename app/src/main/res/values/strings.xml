@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">SC-55 Pocket</string>
     <string name="rom_missing_title">需要 SC-55 ROM</string>
-    <string name="rom_missing_msg">本项目使用真实 Roland SC-55 (v1.21) 合成引擎，ROM 因版权不随 APK 提供。\n\n请自备 SC-55 v1.21 的 5 个 ROM 文件（程序 ROM ×2、Wave ROM ×3），放到手机任意目录后点“ROM”按钮选择所在文件夹或逐个选择文件。\n\n典型文件名：\nsc55_rom1.bin\nsc55_rom2.bin\nsc55_waverom1.bin\nsc55_waverom2.bin\nsc55_waverom3.bin\n\n引擎按 SHA-256 内容哈希识别 ROM，文件名不同也能用；仅支持 v1.21。没有 ROM 时界面仍可浏览，但不会发声。</string>
+    <string name="rom_missing_msg">本项目使用真实 Roland SC-55 (v1.21) 合成引擎，ROM 因版权不随 APK 提供。\n\n请自备 SC-55 v1.21 的 5 个 ROM 文件（程序 ROM ×2、Wave ROM ×3），放到手机任意目录后点“ROM”按钮导入：Android 5.0 及以上可选文件夹，Android 4.4 请用“选择 ROM 文件”一次多选这 5 个文件。\n\n典型文件名：\nsc55_rom1.bin\nsc55_rom2.bin\nsc55_waverom1.bin\nsc55_waverom2.bin\nsc55_waverom3.bin\n\n引擎按 SHA-256 内容哈希识别 ROM，文件名不同也能用；仅支持 v1.21。没有 ROM 时界面仍可浏览，但不会发声。</string>
 </resources>

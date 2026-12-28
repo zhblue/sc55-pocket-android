@@ -1,13 +1,12 @@
 package com.sc55.pocket;
 
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ContentResolver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.database.Cursor;
-import android.graphics.Color;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -17,7 +16,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -29,15 +27,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.activity.ComponentActivity;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.NonNull;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -48,10 +37,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
-public class MainActivity extends ComponentActivity implements SensorEventListener {
+public class MainActivity extends Activity implements SensorEventListener {
     private static final String[] VIEW_NAMES = {"PANEL", "LCD", "PLAY", "EQ", "DAC", "DIAG"};
     /** 与 app.h 的 view_t 保持一致 */
     private static final int VIEW_PANEL = 0, VIEW_LCD = 1, VIEW_PLAY = 2, VIEW_EQ = 3;
+    private static final int REQ_ROM_TREE = 1;
+    private static final int REQ_ROM_FILES = 2;
+    private static final int REQ_MIDI_FILES = 3;
 
     private File romDir, midiDir, dataDir, cacheDir;
     private TextView statusText;
@@ -66,57 +58,16 @@ public class MainActivity extends ComponentActivity implements SensorEventListen
     private float lastAccel[] = new float[3];
     private boolean romDialogShown = false;
 
-    private final ActivityResultLauncher<Uri> pickRomTree =
-            registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), uri -> {
-                if (uri == null) return;
-                int n = copyRomTree(uri);
-                toast("已导入 " + n + " 个 ROM 文件");
-                reboot();
-            });
-
-    private final ActivityResultLauncher<String[]> pickRomFiles =
-            registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
-                if (uris == null || uris.isEmpty()) return;
-                int n = 0;
-                for (Uri u : uris) if (copyToDir(u, romDir)) n++;
-                toast("已导入 " + n + " 个 ROM 文件");
-                reboot();
-            });
-
-    private final ActivityResultLauncher<String[]> pickMidiFiles =
-            registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
-                if (uris == null || uris.isEmpty()) return;
-                int n = 0;
-                for (Uri u : uris) if (copyToDir(u, midiDir)) n++;
-                toast("已导入 " + n + " 个 MIDI 文件");
-                reboot();
-            });
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window window = getWindow();
-        WindowCompat.setDecorFitsSystemWindows(window, false);
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.setStatusBarContrastEnforced(false);
-            window.setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= 21) {
+            window.setStatusBarColor(0xFF141413);
+            window.setNavigationBarColor(0xFF141413);
         }
-        WindowCompat.getInsetsController(window, window.getDecorView()).setAppearanceLightStatusBars(false);
-        WindowCompat.getInsetsController(window, window.getDecorView()).setAppearanceLightNavigationBars(false);
         setContentView(R.layout.activity_main);
 
-        final View rootView = findViewById(R.id.root);
-        final float density = getResources().getDisplayMetrics().density;
-        final int basePad = Math.round(4 * density);
-        ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
-            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.displayCutout());
-            v.setPadding(basePad + bars.left, basePad + bars.top,
-                    basePad + bars.right, basePad + bars.bottom);
-            return insets;
-        });
         portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
         screen = findViewById(R.id.screen);
         screen.setTapCallback(this::scheduleLayoutRefresh);
@@ -303,20 +254,96 @@ public class MainActivity extends ComponentActivity implements SensorEventListen
 
     private void bindFileButtons() {
         findViewById(R.id.btnRom).setOnClickListener(v -> showRomDialog());
-        findViewById(R.id.btnMidi).setOnClickListener(v -> pickMidiFiles.launch(new String[]{"*/*"}));
+        findViewById(R.id.btnMidi).setOnClickListener(v -> launchPickMidiFiles());
         findViewById(R.id.btnHelp).setOnClickListener(v -> showHelpDialog());
+    }
+
+    /* ---------------- 文件选择（API 19 用 ACTION_OPEN_DOCUMENT 多选，API 21+ 额外支持选文件夹） ---------------- */
+
+    @TargetApi(21)
+    private void launchPickRomTree() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_ROM_TREE);
+        } catch (Exception e) {
+            launchPickRomFiles();
+        }
+    }
+
+    private void launchPickRomFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(i, REQ_ROM_FILES);
+        } catch (Exception e) {
+            toast("没有可用的文件选择器");
+        }
+    }
+
+    private void launchPickMidiFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(i, REQ_MIDI_FILES);
+        } catch (Exception e) {
+            toast("没有可用的文件选择器");
+        }
+    }
+
+    private List<Uri> collectUris(Intent data) {
+        ArrayList<Uri> out = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) out.add(u);
+            }
+        } else if (data.getData() != null) {
+            out.add(data.getData());
+        }
+        return out;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == REQ_ROM_TREE) {
+            Uri uri = data.getData();
+            if (uri == null) return;
+            int n = RomTreeImporter.importTree(this, uri, romDir);
+            toast("已导入 " + n + " 个 ROM 文件");
+            reboot();
+            return;
+        }
+        if (requestCode != REQ_ROM_FILES && requestCode != REQ_MIDI_FILES) return;
+        List<Uri> uris = collectUris(data);
+        if (uris.isEmpty()) return;
+        boolean midi = requestCode == REQ_MIDI_FILES;
+        int n = 0;
+        for (Uri u : uris) {
+            if (FileImporter.copyToDir(this, u, midi ? midiDir : romDir)) n++;
+        }
+        toast(midi ? ("已导入 " + n + " 个 MIDI 文件") : ("已导入 " + n + " 个 ROM 文件"));
+        reboot();
     }
 
     private void showRomDialog() {
         String status = isRomReady() ? "已检测到完整 SC-55 v1.21 ROM 集，音源已就绪。" : "尚未检测到完整 ROM 集。";
-        new AlertDialog.Builder(this)
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle(R.string.rom_missing_title)
                 .setMessage(status + "\n\n" + getString(R.string.rom_missing_msg))
-                .setPositiveButton("选择 ROM 文件夹", (d, w) -> pickRomTree.launch(null))
-                .setNeutralButton("选择 ROM 文件", (d, w) ->
-                        pickRomFiles.launch(new String[]{"application/octet-stream", "*/*"}))
-                .setNegativeButton("取消", null)
-                .show();
+                .setNegativeButton("取消", null);
+        if (Build.VERSION.SDK_INT >= 21) {
+            b.setPositiveButton("选择 ROM 文件夹", (d, w) -> launchPickRomTree());
+            b.setNeutralButton("选择 ROM 文件", (d, w) -> launchPickRomFiles());
+        } else {
+            b.setPositiveButton("选择 ROM 文件（多选）", (d, w) -> launchPickRomFiles());
+        }
+        b.show();
     }
 
     private void showHelpDialog() {
@@ -333,73 +360,6 @@ public class MainActivity extends ComponentActivity implements SensorEventListen
                 .setMessage(msg)
                 .setPositiveButton("确定", null)
                 .show();
-    }
-
-    private int copyRomTree(@NonNull Uri treeUri) {
-        ContentResolver cr = getContentResolver();
-        int count = 0;
-        Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri));
-        count += walkTree(cr, docUri, 0);
-        return count;
-    }
-
-    private int walkTree(ContentResolver cr, Uri dirUri, int depth) {
-        if (depth > 4) return 0;
-        int count = 0;
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(dirUri,
-                DocumentsContract.getDocumentId(dirUri));
-        try (Cursor c = cr.query(children, new String[]{
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-                DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
-            if (c == null) return 0;
-            while (c.moveToNext()) {
-                String id = c.getString(0);
-                String name = c.getString(1);
-                String mime = c.getString(2);
-                long size = c.getLong(3);
-                if (name == null) continue;
-                Uri child = DocumentsContract.buildDocumentUriUsingTree(dirUri, id);
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    count += walkTree(cr, child, depth + 1);
-                } else if (size > 0 && size <= 4L * 1024 * 1024) {
-                    // 引擎按 SHA-256 内容哈希识别 5 个 ROM，不依赖文件名
-                    if (copyToDir(child, romDir)) count++;
-                }
-            }
-        } catch (Exception e) {
-            android.util.Log.w("SC55Pocket", "tree scan failed", e);
-        }
-        return count;
-    }
-
-    private boolean copyToDir(Uri uri, File dir) {
-        ContentResolver cr = getContentResolver();
-        String name = null;
-        try (Cursor c = cr.query(uri, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                null, null, null)) {
-            if (c != null && c.moveToFirst()) name = c.getString(0);
-        } catch (Exception ignored) {}
-        if (name == null) {
-            String last = uri.getLastPathSegment();
-            name = last != null ? last.substring(last.lastIndexOf('/') + 1) : "import.bin";
-        }
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (dir == midiDir && !lower.endsWith(".mid") && !lower.endsWith(".kar")) return false;
-        File out = new File(dir, name);
-        try (InputStream in = cr.openInputStream(uri);
-             OutputStream os = new FileOutputStream(out)) {
-            if (in == null) return false;
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-            return true;
-        } catch (IOException e) {
-            android.util.Log.w("SC55Pocket", "copy failed " + name, e);
-            return false;
-        }
     }
 
     private void reboot() {

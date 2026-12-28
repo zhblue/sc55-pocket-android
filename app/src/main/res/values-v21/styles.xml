@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Sc55" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#141413</item>
+        <item name="android:colorBackground">#141413</item>
+        <item name="android:textColorPrimary">#E6E2D8</item>
+        <item name="android:navigationBarColor">#141413</item>
+        <item name="android:statusBarColor">#141413</item>
+    </style>
+</resources>

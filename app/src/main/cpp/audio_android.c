@@ -1,15 +1,11 @@
-/* audio_android.c — Android AAudio 输出（渲染与声卡时钟解耦）
+/* audio_android.c — Android 音频输出（OpenSL ES，渲染与声卡时钟解耦）
  *
- * 旧实现：audio 线程自己「拉核心渲染 → 立即写 AAudio」。渲染一慢（复音多、
- * 被系统调度抢占、被 UI 绘制抢核），这一块音频就晚出；渲染一快又被 AAudio
- * 阻塞写限回原速 —— 听感上就是速度时快时慢、音高发飘。
- *
- * 新结构：生产者 / 消费者 + 应用层环形缓冲
+ * Android 4.4 (API 19) 没有 AAudio（API 26+），这里改用 OpenSL ES 的
+ * AndroidSimpleBufferQueue 作为声卡出口；架构保持不变：
  *   producer：固定 512 帧（16ms@32k）步进，先用「已渲染帧数」的媒体时间推进
- *             SMF 调度（不再受 UI 20ms 轮询影响），再让引擎渲染，送入 1 秒
- *             环形缓冲；缓冲满则睡眠，不追赶、不超前。
+ *             SMF 调度，再让引擎渲染，送入 1 秒环形缓冲；缓冲满则睡眠。
  *   consumer：从环形缓冲取帧 → 重采样（设备不支持 32k 时）→ 去直流 → EQ →
- *             阻塞写入 AAudio。播放节奏完全由声卡时钟决定，渲染抖动由缓冲吸收。
+ *             阻塞写入 OpenSL ES 输出队列。播放节奏由声卡时钟决定。
  *   另：seek/暂停/切歌由 smf_generation 通知，同时清空应用层缓冲与核心预渲染，
  *       避免旧音频尾巴先冒出来。
  */
@@ -24,7 +20,8 @@
 #include <unistd.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
-#include <aaudio/AAudio.h>
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
 
 #include "audio.h"
 #include "core_api.h"
@@ -39,18 +36,170 @@ extern void nuked_flush(void);
 #define RING_FRAMES 32768     /* 应用层环形缓冲：1.0 秒核心帧 */
 #define RING_MASK (RING_FRAMES - 1)
 #define PREFILL_FRAMES 8000   /* 起播预垫 250ms */
+#define SLOT_COUNT 4          /* OpenSL 输出队列槽数：4 * 16ms = 64ms */
 
 static audio_stat_t st;
 static eq_t *g_eq;
 static dac_cfg_t *g_cfg;
-static AAudioStream *g_stream = NULL;
-static pthread_t g_th;        /* 消费者：写 AAudio */
+static pthread_t g_th;        /* 消费者：重采样 + DAC 链 + OpenSL ES */
 static pthread_t g_prod_th;   /* 生产者：渲染引擎 → 环形缓冲 */
 static atomic_int g_run;
 static atomic_int g_pause;
 static int g_rate_want = CORE_RATE;
 static int g_osc = CORE_RATE;
 static int g_open_err = 0;
+
+/* ---------------- OpenSL ES 输出槽 ---------------- */
+typedef struct sink_s
+{
+    SLObjectItf engine_obj;
+    SLEngineItf engine;
+    SLObjectItf mix_obj;
+    SLObjectItf player_obj;
+    SLPlayItf play;
+    SLAndroidSimpleBufferQueueItf bq;
+    int rate;
+    int16_t slot[SLOT_COUNT][CHUNK * 2];
+    int wr;
+    int inflight;
+} sink_t;
+
+static sink_t *g_stream = NULL;
+static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
+
+static void bq_callback(SLAndroidSimpleBufferQueueItf bq, void *ctx)
+{
+    (void)bq;
+    sink_t *s = (sink_t *)ctx;
+    pthread_mutex_lock(&q_mu);
+    if (s == g_stream && s->inflight > 0) s->inflight--;
+    pthread_cond_broadcast(&q_cv);
+    pthread_mutex_unlock(&q_mu);
+}
+
+static void destroy_sink(sink_t *s)
+{
+    if (!s) return;
+    if (s->play) (*s->play)->SetPlayState(s->play, SL_PLAYSTATE_STOPPED);
+    if (s->player_obj) (*s->player_obj)->Destroy(s->player_obj);
+    if (s->mix_obj) (*s->mix_obj)->Destroy(s->mix_obj);
+    if (s->engine_obj) (*s->engine_obj)->Destroy(s->engine_obj);
+    free(s);
+}
+
+static sink_t *try_open_sink(int rate)
+{
+    sink_t *s = (sink_t *)calloc(1, sizeof(*s));
+    SLresult r = SL_RESULT_SUCCESS;
+    if (!s) return NULL;
+
+    r = slCreateEngine(&s->engine_obj, 0, NULL, 0, NULL, NULL);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->engine_obj)->Realize(s->engine_obj, SL_BOOLEAN_FALSE);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->engine_obj)->GetInterface(s->engine_obj, SL_IID_ENGINE, &s->engine);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+
+    r = (*s->engine)->CreateOutputMix(s->engine, &s->mix_obj, 0, NULL, NULL);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->mix_obj)->Realize(s->mix_obj, SL_BOOLEAN_FALSE);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+
+    SLDataLocator_AndroidSimpleBufferQueue loc_bq = {
+        SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, SLOT_COUNT };
+    SLDataFormat_PCM fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.formatType = SL_DATAFORMAT_PCM;
+    fmt.numChannels = 2;
+    fmt.samplesPerSec = (SLuint32)rate * 1000u;
+    fmt.bitsPerSample = SL_PCMSAMPLEFORMAT_FIXED_16;
+    fmt.containerSize = SL_PCMSAMPLEFORMAT_FIXED_16;
+    fmt.channelMask = SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT;
+    fmt.endianness = SL_BYTEORDER_LITTLEENDIAN;
+    SLDataSource src = { &loc_bq, &fmt };
+    SLDataLocator_OutputMix loc_mix = { SL_DATALOCATOR_OUTPUTMIX, s->mix_obj };
+    SLDataSink snk = { &loc_mix, NULL };
+    const SLInterfaceID ids[1] = { SL_IID_ANDROIDSIMPLEBUFFERQUEUE };
+    const SLboolean req[1] = { SL_BOOLEAN_TRUE };
+
+    r = (*s->engine)->CreateAudioPlayer(s->engine, &s->player_obj, &src, &snk, 1, ids, req);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->player_obj)->Realize(s->player_obj, SL_BOOLEAN_FALSE);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->player_obj)->GetInterface(s->player_obj, SL_IID_PLAY, &s->play);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->player_obj)->GetInterface(s->player_obj, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &s->bq);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->bq)->RegisterCallback(s->bq, bq_callback, s);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+    r = (*s->play)->SetPlayState(s->play, SL_PLAYSTATE_PLAYING);
+    if (r != SL_RESULT_SUCCESS) goto fail;
+
+    s->rate = rate;
+    g_open_err = 0;
+    return s;
+
+fail:
+    g_open_err = (int)r;
+    destroy_sink(s);
+    return NULL;
+}
+
+/* 优先核心原生 32000 Hz 直出，设备拒绝时依次回退 48000 / 44100（含三次插值重采样） */
+static sink_t *open_stream(int rate)
+{
+    const int candidates[3] = { rate, 48000, 44100 };
+    for (int i = 0; i < 3; i++)
+    {
+        if (i > 0 && (candidates[i] == candidates[0] || candidates[i] == candidates[i - 1])) continue;
+        sink_t *s = try_open_sink(candidates[i]);
+        if (s) return s;
+    }
+    return NULL;
+}
+
+/* 关掉当前输出（消费者线程调用；回调在 Destroy 前已被停播） */
+static void close_stream(void)
+{
+    pthread_mutex_lock(&q_mu);
+    sink_t *s = g_stream;
+    g_stream = NULL;
+    pthread_cond_broadcast(&q_cv);
+    pthread_mutex_unlock(&q_mu);
+    destroy_sink(s);
+}
+
+/* 写满 frames 帧到 OpenSL 队列；返回实际写入帧数，负值为入队错误 */
+static int write_frames(sink_t *s, const int16_t *buf, int frames)
+{
+    int off = 0;
+    while (off < frames)
+    {
+        int n = frames - off;
+        if (n > CHUNK) n = CHUNK;
+
+        pthread_mutex_lock(&q_mu);
+        while (s == g_stream && s->inflight >= SLOT_COUNT && atomic_load(&g_run) && !atomic_load(&g_pause))
+            pthread_cond_wait(&q_cv, &q_mu);
+        if (s != g_stream || !atomic_load(&g_run))
+        {
+            pthread_mutex_unlock(&q_mu);
+            return off;
+        }
+        int idx = s->wr;
+        memcpy(s->slot[idx], buf + (size_t)off * 2, (size_t)n * 2 * sizeof(int16_t));
+        s->wr = (s->wr + 1) % SLOT_COUNT;
+        s->inflight++;
+        pthread_mutex_unlock(&q_mu);
+
+        SLresult r = (*s->bq)->Enqueue(s->bq, s->slot[idx],
+                                       (SLuint32)((size_t)n * 2 * sizeof(int16_t)));
+        if (r != SL_RESULT_SUCCESS) return -1;
+        off += n;
+    }
+    return off;
+}
 
 /* ---------------- 应用层环形缓冲（核心 32000Hz 帧） ---------------- */
 static int16_t ring_buf[RING_FRAMES * 2];
@@ -184,7 +333,7 @@ static void *producer_thread(void *arg)
     return NULL;
 }
 
-/* ---------------- 消费者：重采样 + DAC 链 + AAudio ---------------- */
+/* ---------------- 消费者：重采样 + DAC 链 + OpenSL ES ---------------- */
 static int16_t nbuf[NBUF * 2];
 static int nlen;
 static double npos;
@@ -235,79 +384,6 @@ static void fill_fade(int from, int to)
         out[2 * i]     = (int16_t)((float)holdL * env);
         out[2 * i + 1] = (int16_t)((float)holdR * env);
     }
-}
-
-static AAudioStream *try_open_rate(int rate)
-{
-    AAudioStreamBuilder *builder = NULL;
-    AAudioStream *stream = NULL;
-    if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) return NULL;
-
-    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
-    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
-    AAudioStreamBuilder_setChannelCount(builder, 2);
-    AAudioStreamBuilder_setSampleRate(builder, rate);
-#if __ANDROID_API__ >= 28
-    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
-    AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
-#endif
-    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
-
-    aaudio_result_t r = AAudioStreamBuilder_openStream(builder, &stream);
-    if (r != AAUDIO_OK || !stream)
-    {
-        AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
-        r = AAudioStreamBuilder_openStream(builder, &stream);
-        if (r != AAUDIO_OK) { stream = NULL; g_open_err = (int)r; }
-        else g_open_err = 0;
-    }
-    AAudioStreamBuilder_delete(builder);
-    if (stream)
-    {
-        /* AAudio 自身缓冲保持小（几倍 burst）：抖动由应用层 1 秒环形缓冲吸收，
-         * 这样 seek/切歌/暂停的响应也更快。 */
-        int32_t cap = AAudioStream_getBufferCapacityInFrames(stream);
-        int32_t burst = AAudioStream_getFramesPerBurst(stream);
-        int32_t want = burst > 0 ? burst * 4 : rate / 25;
-        if (want > cap) want = cap;
-        if (want >= 128) AAudioStream_setBufferSizeInFrames(stream, want);
-        AAudioStream_requestStart(stream);
-    }
-    return stream;
-}
-
-/* 优先核心原生 32000 Hz 直出，设备拒绝时依次回退 48000 / 44100（含三次插值重采样） */
-static AAudioStream *open_stream(int rate)
-{
-    const int candidates[3] = { rate, 48000, 44100 };
-    for (int i = 0; i < 3; i++)
-    {
-        if (i > 0 && (candidates[i] == candidates[0] || candidates[i] == candidates[i - 1])) continue;
-        AAudioStream *s = try_open_rate(candidates[i]);
-        if (s) return s;
-    }
-    return NULL;
-}
-
-/* 写满 frames 帧；返回实际写入帧数，负值为 AAudio 错误码 */
-static int write_frames(AAudioStream *s, const int16_t *buf, int frames)
-{
-    int off = 0, stalls = 0;
-    while (off < frames)
-    {
-        aaudio_result_t w = AAudioStream_write(s, buf + (size_t)off * 2, (int32_t)(frames - off), 200000000);
-        if (w > 0) { off += (int)w; stalls = 0; continue; }
-        if (w == 0)
-        {
-            if (++stalls > 8) break;
-            usleep(1000);
-            continue;
-        }
-        return (int)w;   /* 负错误码 */
-    }
-    return off;
 }
 
 static void wait_prefill(void)
@@ -369,7 +445,7 @@ static void *audio_thread(void *arg)
             g_stream = open_stream(g_rate_want);
             if (g_stream)
             {
-                out_rate = AAudioStream_getSampleRate(g_stream);
+                out_rate = g_stream->rate;
                 if (out_rate <= 0) out_rate = g_rate_want;
                 g_osc = out_rate;
                 st.rate = out_rate;
@@ -379,7 +455,7 @@ static void *audio_thread(void *arg)
                 step = direct ? 1.0 : (double)core_rate / (double)out_rate;
                 if (out_rate > 0 && core_rate > out_rate) aa_init((double)core_rate, (double)out_rate * 0.45);
                 else aa.b0 = 0.f;
-                snprintf(st.dev, sizeof(st.dev), "AAudio:%d", out_rate);
+                snprintf(st.dev, sizeof(st.dev), "OpenSL:%d", out_rate);
                 st.err[0] = 0;
                 st.ok = 1;
                 npos = 2.0;
@@ -387,7 +463,7 @@ static void *audio_thread(void *arg)
             }
             else
             {
-                snprintf(st.err, sizeof(st.err), "AAudio open failed (%d)", g_open_err);
+                snprintf(st.err, sizeof(st.err), "OpenSL open failed (%d)", g_open_err);
                 st.ok = 0;
                 usleep(400000);
                 continue;
@@ -510,9 +586,8 @@ static void *audio_thread(void *arg)
         {
             st.xrun++;
             st.underrun = under;
-            /* 设备切换/断连等：关闭后下一轮重开 */
-            AAudioStream_close(g_stream);
-            g_stream = NULL;
+            /* 设备切换/错误：关闭后下一轮重开 */
+            close_stream();
             st.ok = 0;
             st.err[0] = 0;
             snprintf(st.err, sizeof(st.err), "stream error %d, reopening", w);
@@ -544,7 +619,7 @@ int audio_start(eq_t *eq, dac_cfg_t *cfg, int want_rate, int want_bits)
     st.bits = 16;
     st.core_rate = nuked_rate();
     if (st.core_rate <= 0) st.core_rate = CORE_RATE;
-    strcpy(st.dev, "AAudio");
+    strcpy(st.dev, "OpenSL");
 
     if (g_osc > 0 && st.core_rate > g_osc) aa_init((double)st.core_rate, (double)g_osc * 0.45);
     else aa.b0 = 0.f;
@@ -585,14 +660,12 @@ void audio_stop(void)
     pthread_cond_broadcast(&ring_ne);
     pthread_cond_broadcast(&ring_nf);
     pthread_mutex_unlock(&ring_mu);
+    pthread_mutex_lock(&q_mu);
+    pthread_cond_broadcast(&q_cv);
+    pthread_mutex_unlock(&q_mu);
     pthread_join(g_prod_th, NULL);
     pthread_join(g_th, NULL);
-    if (g_stream)
-    {
-        AAudioStream_requestStop(g_stream);
-        AAudioStream_close(g_stream);
-        g_stream = NULL;
-    }
+    close_stream();
     atomic_store(&g_pause, 0);
     st.ok = 0;
 }
@@ -604,6 +677,9 @@ void audio_pause(int on)
     pthread_cond_broadcast(&ring_ne);
     pthread_cond_broadcast(&ring_nf);
     pthread_mutex_unlock(&ring_mu);
+    pthread_mutex_lock(&q_mu);
+    pthread_cond_broadcast(&q_cv);
+    pthread_mutex_unlock(&q_mu);
 }
 int audio_paused(void) { return atomic_load(&g_pause); }
 const audio_stat_t *audio_stats(void) { return &st; }

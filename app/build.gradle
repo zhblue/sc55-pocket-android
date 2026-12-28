@@ -5,13 +5,14 @@ plugins {
 android {
     namespace 'com.sc55.pocket'
     compileSdk 34
+    ndkVersion '24.0.8215888'
 
     defaultConfig {
         applicationId 'com.sc55.pocket'
-        minSdk 26
+        minSdk 19
         targetSdk 34
-        versionCode 6
-        versionName '1.0.5'
+        versionCode 7
+        versionName '1.1.0'
 
         externalNativeBuild {
             cmake {
@@ -21,8 +22,8 @@ android {
             }
         }
         ndk {
-            // 上游引擎使用 AArch64 NEON 指令（vaddvq_s32），仅支持 64 位 ARM
-            abiFilters 'arm64-v8a'
+            // arm64-v8a：现代设备；armeabi-v7a：Android 4.4 / 5.x 的 32 位设备（需 NEON）
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
     }
 
@@ -55,17 +56,4 @@ android {
     tasks.withType(JavaCompile).configureEach {
         options.encoding = 'UTF-8'
     }
-}
-
-configurations.all {
-    resolutionStrategy {
-        force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
-    }
-}
-
-dependencies {
-    implementation 'androidx.core:core:1.13.1'
-    implementation 'androidx.activity:activity:1.9.0'
 }

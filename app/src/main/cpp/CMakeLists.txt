@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22.1)
 project("sc55-pocket-android")
 
 # AGP 的 RelWithDebInfo 会在后面再追加 -O2，把 cppFlags 里的 -O3 覆盖掉；
-# 这里显式固定为 -O3，并开启 LTO 让引擎热路径跨编译单元内联。
+# 这里显式固定为 -O3。
 set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O3 -g -DNDEBUG" CACHE STRING "" FORCE)
 set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -g -DNDEBUG" CACHE STRING "" FORCE)
 set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG" CACHE STRING "" FORCE)
@@ -31,12 +31,17 @@ add_library(sc55-pocket SHARED
         "${UP}/src/eq.c"
         "${UP}/src/i18n.c")
 
-find_library(AAUDIO_LIB aaudio)
+# ARMv7 打开 NEON，走 4 路并行渲染；引擎在无 NEON 时还有标量回退路径
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    target_compile_options(sc55-pocket PRIVATE -mfpu=neon -mfloat-abi=softfp)
+endif()
+
+find_library(OPENSLES_LIB OpenSLES)
 find_library(ANDROID_LIB android)
 find_library(LOG_LIB log)
 
 target_link_libraries(sc55-pocket
-        ${AAUDIO_LIB}
+        ${OPENSLES_LIB}
         ${ANDROID_LIB}
         ${LOG_LIB}
         m)
